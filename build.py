@@ -943,12 +943,28 @@ def compute(bookings, expenses, qbo_monthly=None):
     pf_opex = sum(m["opex"] for m in pf_monthly)
     mgmt_fee = round(pf_gross * MGMT_FEE_PCT)
 
-    # Add expected Nov property tax second installment if not already in OpEx.
-    # (Only add if the model didn't already project it via trailing average.)
-    nov_pt_included = False
+    # Add the second property tax installment unless the actual Nov/Dec OpEx
+    # contains it. Test for a property tax line, not for the size of the OpEx:
+    # TOT and other costs can exceed the installment on their own.
+    qbo_pt_by_month = defaultdict(float)
+    for r in (qbo_monthly or {}).get("_pl_detail", {}).get("rows", []):
+        if r["type"] == "line_item" and r["label"].lower() == "property taxes":
+            for mk, v in r["monthly"].items():
+                qbo_pt_by_month[mk] += v
+    zen_pt_by_month = defaultdict(float)
+    for e in expenses:
+        cat = e["category"].lower()
+        if ("property" in cat and "tax" in cat) or "tax collector" in e["vendor"].lower():
+            zen_pt_by_month[month_key(e["date"])] += e["amount"]
+    pt_2nd_paid = 0
     for m in pf_monthly:
-        if m["month"] == "Nov" and m["source"] == "actual" and m["opex"] >= PROPERTY_TAX_2ND_INSTALLMENT:
-            nov_pt_included = True
+        # A month on projected OpEx does not carry its posted expenses.
+        if m["month"] in ("Nov", "Dec") and m.get("opexBasis") == "actual":
+            mk = f"{m['month']} '26"
+            # QBO overrides ZenStay for a closed month, as in exp_monthly.
+            pt_2nd_paid += (qbo_pt_by_month if mk in qbo_months_used else zen_pt_by_month)[mk]
+    # Half the installment is enough to identify it if the bill differs slightly.
+    nov_pt_included = pt_2nd_paid >= PROPERTY_TAX_2ND_INSTALLMENT * 0.5
     pt_2nd_adjustment = 0 if nov_pt_included else PROPERTY_TAX_2ND_INSTALLMENT
 
     # Cash NOI: matches QBO cash basis (insurance was prepaid in Dec 2025, so
